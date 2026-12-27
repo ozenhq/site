@@ -14,10 +14,11 @@ function Install-Ozen {
     # Every error the installer can throw, by id. The id is also the error id that a caller can check.
     $errors = @{
         OzenNeeds64Bit = 'Ozen needs 64-bit Windows. If you have it, open "Windows PowerShell", not "Windows PowerShell (x86)".'
-        OzenRunning = 'Ozen is running. Click its icon in the tray, next to the clock, and press Stop, then Quit. Wait until it finishes transcribing, then run this command again. If the icon is gone, Ozen is still transcribing: wait 2 minutes, then run this command again.'
+        OzenRunning = 'Ozen is running. Right-click its icon in the tray, next to the clock, and press Stop. Wait until the menu says Stopped, press Quit, then run this command again. If you do not see the icon, press the ^ arrow next to the clock. If you already pressed Quit, Ozen is still transcribing: wait 2 minutes, then run this command again.'
         OzenWingetMissing = "Ozen needs ffmpeg, and winget is not here to install it. Install 'App Installer' from the Microsoft Store and run this command again. Or: $byHand"
+        OzenWingetFailed = "Ozen needs ffmpeg, and winget could not start to install it. $byHand"
         OzenFfmpegMissing = "ffmpeg is still not found in this window. Open a new PowerShell window and run this command again. If that does not help: $byHand"
-        OzenDownloadFailed = 'Ozen could not be downloaded, and nothing was changed. Check your internet connection, then run this command again.'
+        OzenDownloadFailed = 'Ozen could not be downloaded, and your Ozen install was not changed. Check your internet connection, then run this command again.'
         OzenUnpackFailed = "Ozen could not be unpacked, so the install in $ozen is not complete. Check that the disk has free space, then run this command again. Your recordings, voices and settings stay."
         OzenShortcutFailed = "Ozen is installed, but its Start menu shortcut could not be made. Run this command again, or start it with: & '$exe' app"
         OzenVersionMissing = "The install in $ozen is not complete. Run this command again."
@@ -39,8 +40,11 @@ function Install-Ozen {
     if (-not [Environment]::Is64BitProcess) { & $fail 'OzenNeeds64Bit' $null $null }
 
     # Never stop it from here: it may be recording or transcribing.
-    $running = Get-Process -Name ozen, rec -ErrorAction SilentlyContinue |
-        Where-Object { -not $_.Path -or $_.Path.StartsWith("$ozen\", [StringComparison]::OrdinalIgnoreCase) }
+    # A process with a hidden path counts only in this Windows session: another user's Ozen must not block the install.
+    $session = (Get-Process -Id $PID).SessionId
+    $running = Get-Process -Name ozen, rec -ErrorAction SilentlyContinue | Where-Object {
+        if ($_.Path) { $_.Path.StartsWith("$ozen\", [StringComparison]::OrdinalIgnoreCase) } else { $_.SessionId -eq $session }
+    }
     if ($running) {
         $names = @($running | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) -join ', '
         & $fail 'OzenRunning' $null " Found: $names."
@@ -55,7 +59,11 @@ function Install-Ozen {
     if (-not (& $hasFfmpeg)) {
         if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { & $fail 'OzenWingetMissing' $null $null }
         Write-Host 'Installing ffmpeg...'
-        winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements
+        try {
+            winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements
+        } catch {
+            & $fail 'OzenWingetFailed' $_ $null
+        }
         # winget can end with a code that is not 0 when the package is already there, so the PATH decides, not the code.
         $wingetCode = $LASTEXITCODE
         & $reloadPath
@@ -94,7 +102,7 @@ function Install-Ozen {
         if (Test-Path -LiteralPath $zip) {
             # A failed delete only warns: the first error is the one the user needs to see.
             Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue -ErrorVariable removeError
-            if ($removeError) { Write-Warning "Could not delete ${zip}: $($removeError[0].Exception.Message)" }
+            if ($removeError) { Write-Warning "Could not delete ${zip}: $($removeError[0].Exception.Message) (run code $run)" }
         }
     }
 

@@ -100,7 +100,7 @@ jobs:
             $said = $null
             $id = $null
             try { Get-Content -Raw public/install.ps1 | iex } catch { $said = "$_"; $id = $_.FullyQualifiedErrorId }
-            if ($said -notlike 'Ozen is running.*Stop, then Quit*') { throw "the installer did not refuse, it said: '$said'" }
+            if ($said -notlike 'Ozen is running.*press Stop. Wait until the menu says Stopped, press Quit*') { throw "the installer did not refuse, it said: '$said'" }
             if (-not "$id".StartsWith('OzenRunning')) { throw "the refusal has error id '$id', not OzenRunning" }
             if ($said -notlike '*run code*') { throw "the refusal has no run code: '$said'" }
             if ($app.HasExited) { throw 'ozen app ended while the installer ran' }
