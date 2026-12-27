@@ -1,0 +1,104 @@
+name: Windows installer
+
+# Runs the real public/install.ps1 against the real release zip: a first install in Windows PowerShell 5.1, an update in
+# PowerShell 7, and a refusal while ozen runs. Weekly too, because the zip and winget change without a commit here.
+on:
+  push:
+    branches: [main]
+    paths: [public/install.ps1, .github/workflows/windows-installer.yml]
+  pull_request:
+    paths: [public/install.ps1, .github/workflows/windows-installer.yml]
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The runner starts without ozen and ffmpeg
+        shell: pwsh
+        run: |
+          if (Test-Path "$HOME\ozen") { throw 'ozen is already here: the first install would be an update' }
+          if (Get-Command ffmpeg -ErrorAction SilentlyContinue) { throw 'ffmpeg is already here: the winget part would not run' }
+          if ((Get-Content -Raw public/install.ps1) -match '[^\x00-\x7F]') { throw 'install.ps1 is not ASCII' }
+
+      - name: First install, Windows PowerShell 5.1
+        shell: powershell
+        # Restricted is the default on a Windows PC, but not on this runner: it blocks every script file and script module.
+        run: |
+          powershell -NoProfile -ExecutionPolicy Restricted -Command {
+            if ((Get-ExecutionPolicy) -ne 'Restricted') { throw "the policy is $(Get-ExecutionPolicy), not Restricted" }
+            Get-Content -Raw public/install.ps1 | iex
+          }
+          if ($LASTEXITCODE -ne 0) { throw "the installer failed: code $LASTEXITCODE" }
+
+      - name: ozen, ffmpeg and the shortcut work
+        shell: pwsh
+        run: |
+          $status = & "$HOME\ozen\target\release\ozen.exe" status
+          if ($LASTEXITCODE -ne 0 -or $status -ne 'stopped') { throw "ozen status: code $LASTEXITCODE, '$status'" }
+
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          ffmpeg -version
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version: code $LASTEXITCODE" }
+
+          $path = Join-Path ([Environment]::GetFolderPath('Programs')) 'Ozen.lnk'
+          if (-not (Test-Path $path)) { throw "no shortcut at $path" }
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
+          if (-not (Test-Path $link.TargetPath)) { throw "the shortcut target '$($link.TargetPath)' does not exist" }
+          if ($link.Arguments -ne 'app') { throw "the shortcut runs '$($link.Arguments)', not 'app'" }
+
+      - name: The user changes some files
+        shell: pwsh
+        run: |
+          Set-Content "$HOME\ozen\vocab.txt" 'my own words' -NoNewline
+          Set-Content "$HOME\ozen\tags.json" '{"1-mic-0":"Dana"}' -NoNewline
+
+      - name: Update, PowerShell 7
+        shell: pwsh
+        run: Get-Content -Raw public/install.ps1 | iex
+
+      - name: The update kept the user's files
+        shell: pwsh
+        run: |
+          $vocab = Get-Content -Raw "$HOME\ozen\vocab.txt"
+          if ($vocab -cne 'my own words') { throw "vocab.txt is now: $vocab" }
+          $tags = Get-Content -Raw "$HOME\ozen\tags.json"
+          if ($tags -cne '{"1-mic-0":"Dana"}') { throw "tags.json is now: $tags" }
+
+      - name: The app serves its panel, and the installer refuses while it runs
+        shell: pwsh
+        env:
+          OZEN_NO_BROWSER: 1
+        run: |
+          $out = "$env:RUNNER_TEMP\app.out"
+          $err = "$env:RUNNER_TEMP\app.err"
+          $app = Start-Process "$HOME\ozen\target\release\ozen.exe" app -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          try {
+            $url = $null
+            foreach ($i in 1..60) {
+              if ((Get-Content -Raw $out) -match 'http://127\.0\.0\.1:\d+/') { $url = $Matches[0]; break }
+              Start-Sleep 1
+            }
+            if (-not $url) { throw 'ozen app printed no address in 60 seconds' }
+            $code = (Invoke-WebRequest $url).StatusCode
+            if ($code -ne 200) { throw "the panel answered $code" }
+
+            $said = $null
+            try { Get-Content -Raw public/install.ps1 | iex } catch { $said = "$_" }
+            if ($said -notlike 'Ozen is running.*Stop, then Quit*') { throw "the installer did not refuse, it said: '$said'" }
+            if ($app.HasExited) { throw 'ozen app ended while the installer ran' }
+            Write-Host "The panel answered 200 and the installer refused: $said"
+          } finally {
+            # Always, the default mode, also started a recorder and a transcriber.
+            Get-Process ozen, rec -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Write-Host '--- stderr of ozen app'
+            Get-Content $err
+          }
