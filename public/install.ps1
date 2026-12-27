@@ -8,15 +8,42 @@ function Install-Ozen {
     $url = 'https://pub-c924dc0ced674b94a6c670ac43ee914b.r2.dev/ozen-latest-windows-x64.zip'
     $ozen = Join-Path $HOME 'ozen'
     $exe = Join-Path $ozen 'target\release\ozen.exe'
+    # The run code ties one error message to one run, so a bug report can name it.
+    $run = '{0:yyyyMMddTHHmmssZ}-{1}' -f [DateTime]::UtcNow, $PID
+    $byHand = 'Install ffmpeg yourself from https://ffmpeg.org/download.html, add its folder to PATH, open a new PowerShell window and run this command again.'
+    # Every error the installer can throw, by id. The id is also the error id that a caller can check.
+    $errors = @{
+        OzenNeeds64Bit = 'Ozen needs 64-bit Windows. If you have it, open "Windows PowerShell", not "Windows PowerShell (x86)".'
+        OzenRunning = 'Ozen is running. Click its icon in the tray, next to the clock, and press Stop, then Quit. Wait until it finishes transcribing, then run this command again. If the icon is gone, Ozen is still transcribing: wait 2 minutes, then run this command again.'
+        OzenWingetMissing = "Ozen needs ffmpeg, and winget is not here to install it. Install 'App Installer' from the Microsoft Store and run this command again. Or: $byHand"
+        OzenFfmpegMissing = "ffmpeg is still not found in this window. Open a new PowerShell window and run this command again. If that does not help: $byHand"
+        OzenDownloadFailed = 'Ozen could not be downloaded, and nothing was changed. Check your internet connection, then run this command again.'
+        OzenUnpackFailed = "Ozen could not be unpacked, so the install in $ozen is not complete. Check that the disk has free space, then run this command again. Your recordings, voices and settings stay."
+        OzenShortcutFailed = "Ozen is installed, but its Start menu shortcut could not be made. Run this command again, or start it with: & '$exe' app"
+        OzenVersionMissing = "The install in $ozen is not complete. Run this command again."
+    }
+    # The one place that makes an error. $cause is an ErrorRecord or null; $detail is text (with its own leading space) or null.
+    $fail = {
+        param($id, $cause, $detail)
+        $message = $errors[$id]
+        if ($cause) { $message += " Cause: $($cause.Exception.Message)" }
+        if ($detail) { $message += $detail }
+        $message += " If it fails again, tell us: https://github.com/ozenhq/ozen/issues (run code $run, $id)."
+        $inner = $null
+        if ($cause) { $inner = $cause.Exception }
+        $exception = [System.InvalidOperationException]::new($message, $inner)
+        throw ([System.Management.Automation.ErrorRecord]::new($exception, $id, [System.Management.Automation.ErrorCategory]::NotSpecified, $null))
+    }
 
     # A 32-bit window also cannot see the path of a running 64-bit ozen, which the next check needs.
-    if (-not [Environment]::Is64BitProcess) { throw 'Ozen needs 64-bit Windows. If you have it, open "Windows PowerShell", not "Windows PowerShell (x86)".' }
+    if (-not [Environment]::Is64BitProcess) { & $fail 'OzenNeeds64Bit' $null $null }
 
     # Never stop it from here: it may be recording or transcribing.
     $running = Get-Process -Name ozen, rec -ErrorAction SilentlyContinue |
         Where-Object { -not $_.Path -or $_.Path.StartsWith("$ozen\", [StringComparison]::OrdinalIgnoreCase) }
     if ($running) {
-        throw 'Ozen is running. Click its icon in the tray, next to the clock, and press Stop, then Quit. Wait until it finishes transcribing, then run this command again.'
+        $names = @($running | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) -join ', '
+        & $fail 'OzenRunning' $null " Found: $names."
     }
 
     $hasFfmpeg = { [bool](Get-Command ffmpeg -CommandType Application -ErrorAction SilentlyContinue) }
@@ -26,52 +53,68 @@ function Install-Ozen {
     }
     if (-not (& $hasFfmpeg)) { & $reloadPath }
     if (-not (& $hasFfmpeg)) {
-        $byHand = 'Install ffmpeg yourself from https://ffmpeg.org/download.html, add its folder to PATH, open a new PowerShell window and run this command again.'
-        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            throw "Ozen needs ffmpeg, and winget is not here to install it. Install 'App Installer' from the Microsoft Store and run this command again. Or: $byHand"
-        }
+        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { & $fail 'OzenWingetMissing' $null $null }
         Write-Host 'Installing ffmpeg...'
         winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements
-        if ($LASTEXITCODE -ne 0) { throw "winget could not install ffmpeg (code $LASTEXITCODE). $byHand" }
+        # winget can end with a code that is not 0 when the package is already there, so the PATH decides, not the code.
+        $wingetCode = $LASTEXITCODE
         & $reloadPath
-        if (-not (& $hasFfmpeg)) {
-            throw "ffmpeg is installed, but this window does not find it. Open a new PowerShell window and run this command again. If it still fails: $byHand"
-        }
+        if (-not (& $hasFfmpeg)) { & $fail 'OzenFfmpegMissing' $null " winget ended with code $wingetCode." }
     }
 
     $zip = Join-Path ([IO.Path]::GetTempPath()) "ozen-$([guid]::NewGuid()).zip"
     try {
-        Write-Host 'Downloading Ozen...'
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
-        Write-Host 'Unpacking...'
-        # Not Expand-Archive: it is a script module, and Windows blocks those until the user allows scripts.
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $archive = [IO.Compression.ZipFile]::OpenRead($zip)
         try {
-            foreach ($entry in $archive.Entries) {
-                $file = Join-Path $HOME $entry.FullName
-                if (-not $entry.Name) { continue } # a folder
-                # vocab.txt is the one file in the zip that the user edits: an update leaves theirs alone.
-                if ($entry.FullName -eq 'ozen/vocab.txt' -and (Test-Path -LiteralPath $file)) { continue }
-                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $file, $true)
+            Write-Host 'Downloading Ozen...'
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+        } catch {
+            & $fail 'OzenDownloadFailed' $_
+        }
+        try {
+            Write-Host 'Unpacking...'
+            # Not Expand-Archive: it is a script module, and Windows blocks those until the user allows scripts.
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+            try {
+                foreach ($entry in $archive.Entries) {
+                    $file = Join-Path $HOME $entry.FullName
+                    if (-not $entry.Name) { continue } # a folder
+                    # vocab.txt is the one file in the zip that the user edits: an update leaves theirs alone.
+                    if ($entry.FullName -eq 'ozen/vocab.txt' -and (Test-Path -LiteralPath $file)) { continue }
+                    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $file, $true)
+                }
+            } finally {
+                $archive.Dispose()
             }
-        } finally {
-            $archive.Dispose()
+        } catch {
+            & $fail 'OzenUnpackFailed' $_
         }
     } finally {
-        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $zip) {
+            # A failed delete only warns: the first error is the one the user needs to see.
+            Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue -ErrorVariable removeError
+            if ($removeError) { Write-Warning "Could not delete ${zip}: $($removeError[0].Exception.Message)" }
+        }
     }
 
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut(
-        (Join-Path ([Environment]::GetFolderPath('Programs')) 'Ozen.lnk'))
-    $link.TargetPath = $exe
-    $link.Arguments = 'app'
-    $link.WorkingDirectory = Split-Path $exe
-    $link.WindowStyle = 7 # minimized
-    $link.Save()
+    try {
+        $link = (New-Object -ComObject WScript.Shell).CreateShortcut(
+            (Join-Path ([Environment]::GetFolderPath('Programs')) 'Ozen.lnk'))
+        $link.TargetPath = $exe
+        $link.Arguments = 'app'
+        $link.WorkingDirectory = Split-Path $exe
+        $link.WindowStyle = 7 # minimized
+        $link.Save()
+    } catch {
+        & $fail 'OzenShortcutFailed' $_
+    }
 
-    $version = (Get-Content -LiteralPath (Join-Path $ozen '.version') -Raw).Trim()
+    try {
+        $version = (Get-Content -LiteralPath (Join-Path $ozen '.version') -Raw).Trim()
+    } catch {
+        & $fail 'OzenVersionMissing' $_
+    }
     Write-Host "Ozen $version is installed. Open Ozen from the Start menu."
 }
 Install-Ozen

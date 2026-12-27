@@ -2,6 +2,7 @@ name: Windows installer
 
 # Runs the real public/install.ps1 against the real release zip: a first install in Windows PowerShell 5.1, an update in
 # PowerShell 7, and a refusal while ozen runs. Weekly too, because the zip and winget change without a commit here.
+# The job live runs the command of the download page against the live site, weekly and by hand.
 on:
   push:
     branches: [main]
@@ -14,6 +15,11 @@ on:
 
 permissions:
   contents: read
+
+# A new push to a pull request replaces the run that is still going; runs on main and by hand all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   install:
@@ -92,8 +98,11 @@ jobs:
             if ($code -ne 200) { throw "the panel answered $code" }
 
             $said = $null
-            try { Get-Content -Raw public/install.ps1 | iex } catch { $said = "$_" }
+            $id = $null
+            try { Get-Content -Raw public/install.ps1 | iex } catch { $said = "$_"; $id = $_.FullyQualifiedErrorId }
             if ($said -notlike 'Ozen is running.*Stop, then Quit*') { throw "the installer did not refuse, it said: '$said'" }
+            if (-not "$id".StartsWith('OzenRunning')) { throw "the refusal has error id '$id', not OzenRunning" }
+            if ($said -notlike '*run code*') { throw "the refusal has no run code: '$said'" }
             if ($app.HasExited) { throw 'ozen app ended while the installer ran' }
             Write-Host "The panel answered 200 and the installer refused: $said"
           } finally {
@@ -102,3 +111,56 @@ jobs:
             Write-Host '--- stderr of ozen app'
             Get-Content $err
           }
+
+      - name: A failed download says what to do
+        shell: powershell
+        run: |
+          $script = Get-Content -Raw public/install.ps1
+          $broken = $script.Replace('ozen-latest-windows-x64.zip', 'no-such-file.zip')
+          if ($broken -ceq $script) { throw 'the test did not change the download address' }
+          $said = $null
+          $id = $null
+          try { $broken | iex } catch { $said = "$_"; $id = $_.FullyQualifiedErrorId }
+          if (-not "$id".StartsWith('OzenDownloadFailed')) { throw "the failed download has error id '$id', not OzenDownloadFailed" }
+          if ($said -notlike '*run this command again*') { throw "the message does not say to run this command again: '$said'" }
+          if ($said -notlike '*run code*') { throw "the message has no run code: '$said'" }
+          $left = @(Get-ChildItem -Path ([IO.Path]::GetTempPath()) -Filter 'ozen-*.zip' -ErrorAction SilentlyContinue)
+          if ($left.Count -ne 0) { throw "a zip is left in the temp folder: $($left.Name -join ', ')" }
+          Write-Host $said
+
+  # The command of the download page, against the live site.
+  # Not on a pull request or a push: the site does not have the change yet.
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The site serves this script
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $response = Invoke-WebRequest -UseBasicParsing -Uri https://ozenhq.com/install.ps1
+          if ($response.StatusCode -ne 200) { throw "the site answered $($response.StatusCode)" }
+          $type = [string]$response.Headers['Content-Type']
+          if (-not $type.StartsWith('text/plain')) { throw "the content type is '$type', not text/plain" }
+          $served = $response.Content.Replace("`r`n", "`n")
+          $expected = (Get-Content -Raw public/install.ps1).Replace("`r`n", "`n")
+          if ($served -cne $expected) { throw 'the site serves a different public/install.ps1' }
+
+      - name: The command from the download page, Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Restricted -Command { irm https://ozenhq.com/install.ps1 | iex }
+          if ($LASTEXITCODE -ne 0) { throw "the installer failed: code $LASTEXITCODE" }
+
+      - name: ozen and ffmpeg work
+        shell: pwsh
+        run: |
+          $status = & "$HOME\ozen\target\release\ozen.exe" status
+          if ($LASTEXITCODE -ne 0 -or $status -ne 'stopped') { throw "ozen status: code $LASTEXITCODE, '$status'" }
+
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          ffmpeg -version
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version: code $LASTEXITCODE" }
