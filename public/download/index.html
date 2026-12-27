@@ -89,7 +89,15 @@
 <script>
 for (const b of document.querySelectorAll('.cmd button')) {
 	b.onclick = async () => {
-		await navigator.clipboard.writeText(b.previousElementSibling.textContent);
+		const code = b.previousElementSibling;
+		try {
+			await navigator.clipboard.writeText(code.textContent);
+		} catch (e) {
+			console.error('Copy failed', e);
+			getSelection().selectAllChildren(code);
+			b.textContent = 'Could not copy. Press Ctrl+C or ⌘C';
+			return;
+		}
 		b.textContent = 'Copied';
 		setTimeout(() => (b.textContent = 'Copy'), 1500);
 	};
