@@ -17,9 +17,9 @@
 		<a class="logo" href="/"><img src="/favicon.svg" alt="">ozen</a>
 		<h1>Download ozen</h1>
 		<p class="lead">Free, with no account. Pick your computer below.</p>
+		<p><a href="#macos-arm64">Mac with Apple silicon</a> · <a href="#windows-x64">Windows PC</a></p>
 	</section>
 
-	<!-- ponytail: one section per platform; add a platform picker when there's a second one -->
 	<section id="macos-arm64">
 		<h2>Mac with Apple silicon</h2>
 		<p class="note">M1 or newer · macOS 15 Sequoia or later · about 10 GB free space, mostly speech models</p>
@@ -48,8 +48,38 @@
 			<a href="https://docs.ozenhq.com/start/first-meeting/">your first meeting</a>.</p>
 	</section>
 
+	<section id="windows-x64">
+		<h2>Windows PC</h2>
+		<p class="note">Windows 10 version 2004 or later, 64-bit · about 10 GB free space, mostly speech models</p>
+		<p class="note">New: the Windows build is tested automatically, but not yet on many real computers.
+			<a href="https://github.com/ozenhq/ozen/issues">Tell us what breaks</a>.</p>
+
+		<h3>Install</h3>
+		<ol>
+			<li><b>Open PowerShell:</b> press the Windows key, type <i>PowerShell</i>, press Enter.</li>
+			<li><b>Paste this and press Enter.</b> It installs ffmpeg if you don't have it, puts ozen in your home folder,
+				and adds it to the Start menu.
+				<div class="cmd"><code>irm https://ozenhq.com/install.ps1 | iex</code><button type="button">Copy</button></div></li>
+			<li><b>Open Ozen</b> from the Start menu. A page opens in your browser, and an icon appears in the tray, next to
+				the clock. If you don't see it, press the <b>^</b> arrow there. Leave the small Ozen window in the taskbar open.
+				ozen isn't signed yet: if Windows blocks it, press <b>More info</b>, then <b>Run anyway</b>.
+				The first time, ozen downloads its speech models, and text appears after that; keep ozen open until then.</li>
+			<li><b>ozen starts recording when it opens.</b> To change that, pick <b>Meetings</b> next to <b>Record</b> on that
+				page, and it records only during calls. <b>Pause</b> is one click there too.</li>
+		</ol>
+		<p><b>Updating:</b> right-click the tray icon, press <b>Stop</b>, wait until the menu says <b>Stopped</b>,
+			press <b>Quit</b>, and run the same command again. Your recordings, voices and settings stay.</p>
+		<p>Prefer not to run a script?
+			<a href="https://pub-c924dc0ced674b94a6c670ac43ee914b.r2.dev/ozen-latest-windows-x64.zip">Download the zip</a>.
+			Right-click the zip, press <b>Extract All</b>, and choose your home folder (for example <i>C:\Users\you</i>).
+			Then follow the <a href="https://github.com/ozenhq/ozen#install-on-windows">steps to install it by hand</a>,
+			and skip the download step: you already unpacked the zip.</p>
+		<p>Not on Windows yet: the timeline, the meetings list, asking an AI assistant during the meeting, and recording by
+			place. ozen transcribes on the processor here, so the text can come later than on a Mac.</p>
+	</section>
+
 	<h2>Other computers</h2>
-	<p>Windows, Linux and Intel Macs aren't supported yet.</p>
+	<p>Linux and Intel Macs aren't supported yet.</p>
 </main>
 <footer>
 	<a href="/">Home</a> ·
